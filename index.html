@@ -1114,6 +1114,9 @@
   var mode = 'classic'; // classic 经典（有炸弹）| endless 无限（无炸弹、无生命）
   var paused = false;
   var freezeTimer = 0, powerTimer = 11, speedTimer = 0;
+  /* 冰冻触发后 2.5 秒内减少新水果生成；紫色加速期间只从两侧加速抛、总数至多 45 个，
+     效果结束后 2.5 秒才恢复正常向上抛水果 */
+  var freezeSpawnTimer = 0, speedCount = 0, speedRecoverTimer = 0;
   /* 无限模式难度档位：粉蛙切完后升一档，之后每约 30 秒再升一档，上限 5 档 */
   var level = 0, levelClock = 0, pinkResolved = false;
   var MAX_LEVEL = 5;
@@ -1295,6 +1298,8 @@
       for (var li = 0; li < level; li++) if (Math.random() < 0.55) count++;
       count = Math.min(count, 6);
     }
+    /* 冰冻触发后 2.5 秒内：每波数量减半（至少 1 个），2.5 秒后恢复 */
+    if (freezeSpawnTimer > 0) count = Math.max(1, Math.ceil(count / 2));
     var bombChance = (mode !== 'classic' || playTime < 5) ? 0 : Math.min(0.2, 0.13 + diff * 0.07);
     var bombs = 0, maxBombs = playTime > 45 ? 2 : 1;
     for (var i = 0; i < count; i++) {
@@ -1304,10 +1309,6 @@
       f.x += (i - (count - 1) / 2) * baseRadius() * 1.15;
       f.x = Math.max(f.r, Math.min(W - f.r, f.x));
       f.vy *= rand(0.94, 1.05);
-    }
-    if (mode === 'endless' && speedTimer > 0) {
-      launchSide();
-      if (Math.random() < 0.6) launchSide();
     }
   }
 
@@ -1445,10 +1446,25 @@
     }
   }
 
-  /* 无限模式道具：冻结全屏几秒 */
+  /* 无限模式道具：只冻结当前屏幕内至多 15 个普通奶蛙（离冰冻道具最近的优先），
+     超过 15 个的其余水果照常运动；同时 2.5 秒内减少新水果生成，之后恢复。
+     冰冻持续时间不变（3.2 秒），冰冻期间新出现的水果不被冻结。 */
   function freezeAll(f, cutAngle) {
     sliceFruit(f, cutAngle);
     freezeTimer = 3.2;
+    freezeSpawnTimer = 2.5;
+    var pool = [];
+    fruits.forEach(function (o) {
+      o.frozen = false;
+      if (o !== f && o.kind === 'fruit' &&
+          o.x > -o.r && o.x < W + o.r && o.y > -o.r && o.y < H + o.r) pool.push(o);
+    });
+    pool.sort(function (a, b) {
+      var da = (a.x - f.x) * (a.x - f.x) + (a.y - f.y) * (a.y - f.y);
+      var db = (b.x - f.x) * (b.x - f.x) + (b.y - f.y) * (b.y - f.y);
+      return da - db;
+    });
+    for (var i = 0; i < pool.length && i < 15; i++) pool[i].frozen = true;
     flash = 0.45; flashColor = '170,225,255';
     addJuice(f.x, f.y, '#aee6ff', 36, 460);
     addJuice(f.x, f.y, '#ffffff', 20, 340);
@@ -1456,10 +1472,13 @@
     if (navigator.vibrate) navigator.vibrate(20);
   }
 
-  /* 无限模式道具：约 8 秒内水果出现频率大幅加快 */
+  /* 无限模式道具：约 8 秒加速。加速期间停止向上抛新的水果，只从两侧加速抛入，
+     加速生成的水果总数至多 45 个；效果结束后 2.5 秒才恢复正常生成。 */
   function speedUp(f, cutAngle) {
     sliceFruit(f, cutAngle);
     speedTimer = 8;
+    speedCount = 0;
+    speedRecoverTimer = 0;
     spawnTimer = Math.min(spawnTimer, 0.15);
     flash = 0.45; flashColor = '180,140,255';
     addJuice(f.x, f.y, '#b388ff', 38, 520);
@@ -2266,7 +2285,7 @@
     } else {
       ctx.drawImage(img, -wid / 2, -hgt / 2, wid, hgt);
     }
-    if (freezeTimer > 0 && f.kind !== 'pink') {
+    if (freezeTimer > 0 && f.frozen) {
       ctx.fillStyle = 'rgba(160,220,255,0.30)';
       ctx.beginPath(); ctx.arc(0, 0, f.r * 1.02, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = 'rgba(210,242,255,0.75)';
@@ -3046,10 +3065,18 @@
     pausedRendered = false;
     clock += rawDt;
     if (freezeTimer > 0) freezeTimer = Math.max(0, freezeTimer - rawDt);
-    if (speedTimer > 0 && state === 'playing') speedTimer = Math.max(0, speedTimer - rawDt);
+    if (state === 'playing') {
+      if (freezeSpawnTimer > 0) freezeSpawnTimer = Math.max(0, freezeSpawnTimer - rawDt);
+      if (speedRecoverTimer > 0) speedRecoverTimer = Math.max(0, speedRecoverTimer - rawDt);
+      if (speedTimer > 0) {
+        speedTimer -= rawDt;
+        /* 紫色效果结束：再过 2.5 秒才恢复正常的水果生成 */
+        if (speedTimer <= 0) { speedTimer = 0; speedRecoverTimer = 2.5; }
+      }
+    }
     var timeScale = pinkActive ? 0.55 : 1;
     var dt = rawDt * timeScale;
-    var fruitDt = freezeTimer > 0 ? dt * 0.03 : dt; // 冻结：水果几乎停在空中
+    var frozenDt = dt * 0.03; // 被冻结的水果几乎停在空中，其余照常运动
 
     /* --- 生成 --- */
     if (state === 'playing') {
@@ -3062,11 +3089,23 @@
       if (!pinkActive && stunTimer <= 0) {
         spawnTimer -= rawDt;
         if (spawnTimer <= 0) {
-          spawnWave();
-          var diff = Math.min(1, playTime / 75);
-          spawnTimer = rand(0.95, 1.35) - diff * 0.38;
-          if (mode === 'endless') spawnTimer = Math.max(0.45, spawnTimer - level * 0.09);
-          if (speedTimer > 0) spawnTimer *= 0.38;
+          if (mode === 'endless' && speedTimer > 0) {
+            /* 紫色加速：停止向上抛，只从两侧加速抛入，总数至多 45 个 */
+            if (speedCount < 45 && launchSide()) speedCount++;
+            if (speedCount < 45 && Math.random() < 0.35 && launchSide()) speedCount++;
+            spawnTimer = 0.16;
+            if (freezeSpawnTimer > 0) spawnTimer *= 1.7;
+          } else if (mode === 'endless' && speedRecoverTimer > 0) {
+            /* 紫色效果结束后的 2.5 秒内仍不向上抛，时间到才恢复正常生成 */
+            spawnTimer = 0.08;
+          } else {
+            spawnWave();
+            var diff = Math.min(1, playTime / 75);
+            spawnTimer = rand(0.95, 1.35) - diff * 0.38;
+            if (mode === 'endless') spawnTimer = Math.max(0.45, spawnTimer - level * 0.09);
+            /* 冰冻触发后 2.5 秒内生成间隔拉长（数量也在 spawnWave 里减半） */
+            if (freezeSpawnTimer > 0) spawnTimer *= 1.7;
+          }
         }
       }
       if (!pinkActive) {
@@ -3098,7 +3137,7 @@
     var g = H * 2.15;
     for (var i = fruits.length - 1; i >= 0; i--) {
       var f = fruits[i];
-      var fdt = f.kind === 'pink' ? dt : fruitDt;
+      var fdt = (freezeTimer > 0 && f.frozen) ? frozenDt : dt;
       if (f.roseHeld) {
         /* 被荆棘捆住：停在空中轻轻晃，不下落、不漏切，等玩家切到其中任意一个 */
         var damp = Math.exp(-5 * rawDt);
@@ -3312,6 +3351,7 @@
     playTime = 0; spawnTimer = 0.45; pinkTimer = 14; pinkActive = null;
     stunTimer = 0; overTimer = -1; strokeCuts = 0; shake = 0; flash = 0;
     freezeTimer = 0; speedTimer = 0; powerTimer = rand(9, 13);
+    freezeSpawnTimer = 0; speedCount = 0; speedRecoverTimer = 0;
     level = 0; levelClock = 0; pinkResolved = false;
     jiangCount = 0; summon = null; slashes = []; shockwaves = [];
     roseCount = 0; roseChain = null; rosePending = false; roseOrigin = null;
@@ -3362,6 +3402,7 @@
     state = 'menu'; paused = false;
     fruits = []; halves = []; popups = []; inkTrail = []; blade = []; clearParticles();
     pinkActive = null; freezeTimer = 0; speedTimer = 0; shake = 0; flash = 0; strokeCuts = 0;
+    freezeSpawnTimer = 0; speedCount = 0; speedRecoverTimer = 0;
     jiangCount = 0; summon = null; slashes = []; shockwaves = [];
     roseCount = 0; roseChain = null; rosePending = false; roseOrigin = null;
     prismCount = 0; crystal = null;
@@ -3823,6 +3864,11 @@
     get fruitCount() { return fruits.length; },
     get level() { return level; },
     get speedTimer() { return speedTimer; },
+    get freezeTimer() { return freezeTimer; },
+    get frozenCount() { return fruits.filter(function (o) { return o.frozen; }).length; },
+    get freezeSpawnTimer() { return freezeSpawnTimer; },
+    get speedCount() { return speedCount; },
+    get speedRecoverTimer() { return speedRecoverTimer; },
     get equippedBg() { return equippedBg; },
     get ownedBgCount() { return Object.keys(ownedBgs).length; },
     get equippedBlade() { return equippedBlade; },
