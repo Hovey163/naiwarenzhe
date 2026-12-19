@@ -731,23 +731,106 @@
     ctx.globalAlpha = 1;
   }
 
-  /* 装备的背景（商店购买，localStorage 持久化） */
-  var bgImg = null, equippedBg = 'default', ownedBgs = { 'default': true };
-  try {
-    equippedBg = localStorage.getItem('naigwa-bg') || 'default';
-    JSON.parse(localStorage.getItem('naigwa-bgs') || '[]').forEach(function (id) { ownedBgs[id] = true; });
-  } catch (e) { equippedBg = 'default'; }
+  /* ================= 存档 =================
+     固定 key，不带版本号/文件名：同一网址下更换 index.html 文件，
+     localStorage 按网址（origin）保存、与文件内容无关，数据不会丢。
+     启动时把统一存档和旧版分散的 key 全部读出来合并（金币/最高分取大、
+     已购取并集），再双写回去：新版读统一存档，换回旧版文件也能读旧 key。
+     注意换网址/换浏览器（比如花生壳链接和 GitHub 链接、微信和 Safari）
+     是不同的存档空间，数据不会互通，那不是换文件丢的。 */
+  var SAVE_KEY = 'naigwa-save';
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function parseNum(v) { var n = parseInt(v, 10); return isNaN(n) || n < 0 ? 0 : n; }
+  function parseIdList(v) {
+    try {
+      var a = JSON.parse(v || '[]');
+      return Array.isArray(a) ? a.filter(function (x) { return typeof x === 'string'; }) : [];
+    } catch (e) { return []; }
+  }
+  var saveData = (function () {
+    var d = { coins: 0, best: 0, equippedBg: 'default', ownedBgs: ['default'],
+              equippedBlade: 'default', ownedBlades: ['default'], instrument: 'piano' };
+    var unified = null;
+    try { unified = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { unified = null; }
+    if (!unified || typeof unified !== 'object') unified = null;
+    /* 收集所有 naigwa 开头的 key：统一存档、旧版分散 key，
+       以及带后缀的变体都参与合并，避免换文件后读不到旧数据 */
+    var keys = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('naigwa') === 0) keys.push(k);
+      }
+    } catch (e) {}
+    function mergeOwned(list, ids) {
+      ids.forEach(function (id) { if (list.indexOf(id) < 0) list.push(id); });
+    }
+    if (unified) {
+      d.coins = Math.max(d.coins, parseNum(unified.coins));
+      d.best = Math.max(d.best, parseNum(unified.best));
+      if (typeof unified.equippedBg === 'string' && unified.equippedBg) d.equippedBg = unified.equippedBg;
+      if (typeof unified.equippedBlade === 'string' && unified.equippedBlade) d.equippedBlade = unified.equippedBlade;
+      if (typeof unified.instrument === 'string' && unified.instrument) d.instrument = unified.instrument;
+      mergeOwned(d.ownedBgs, parseIdList(JSON.stringify(unified.ownedBgs || [])));
+      mergeOwned(d.ownedBlades, parseIdList(JSON.stringify(unified.ownedBlades || [])));
+    }
+    keys.forEach(function (k) {
+      if (k === SAVE_KEY) return;
+      var v = lsGet(k);
+      if (v == null) return;
+      if (/coins?(-.*)?$/.test(k)) d.coins = Math.max(d.coins, parseNum(v));
+      else if (/best(-.*)?$/.test(k)) d.best = Math.max(d.best, parseNum(v));
+      else if (/bgs(-.*)?$/.test(k)) mergeOwned(d.ownedBgs, parseIdList(v));
+      else if (/blades(-.*)?$/.test(k)) mergeOwned(d.ownedBlades, parseIdList(v));
+      /* 装备选择：统一存档优先；统一存档还是默认值而旧 key 有选择时用旧的
+         （换回旧版文件里换过装备、再换回新版时不丢选择） */
+      else if (/bg(-.*)?$/.test(k)) { if (v && d.equippedBg === 'default') d.equippedBg = v; }
+      else if (/blade(-.*)?$/.test(k)) { if (v && d.equippedBlade === 'default') d.equippedBlade = v; }
+      else if (/instrument(-.*)?$/.test(k)) { if (v && d.instrument === 'piano') d.instrument = v; }
+    });
+    /* 装备的必须是已购的，否则回默认（已购列表保留不动） */
+    if (d.ownedBgs.indexOf(d.equippedBg) < 0) d.equippedBg = 'default';
+    if (d.ownedBlades.indexOf(d.equippedBlade) < 0) d.equippedBlade = 'default';
+    return d;
+  })();
+  /* 全部存档一次写齐：统一存档 + 旧版分散 key 双写。
+     关键变更（结算/购买/装备/换音色/回大厅）立即调用，
+     页面隐藏/关闭时再补存一次。 */
+  function saveAll() {
+    var data = {
+      coins: typeof coins === 'number' ? coins : saveData.coins,
+      /* 最高分只增不减：本局分数还没写进 best 时也把当前分数算进去 */
+      best: Math.max(typeof best === 'number' ? best : 0,
+                     typeof score === 'number' ? score : 0, saveData.best),
+      equippedBg: typeof equippedBg === 'string' ? equippedBg : saveData.equippedBg,
+      ownedBgs: (typeof ownedBgs === 'object' && ownedBgs) ? Object.keys(ownedBgs) : saveData.ownedBgs,
+      equippedBlade: typeof equippedBlade === 'string' ? equippedBlade : saveData.equippedBlade,
+      ownedBlades: (typeof ownedBlades === 'object' && ownedBlades) ? Object.keys(ownedBlades) : saveData.ownedBlades,
+      instrument: typeof yuepuInstrument === 'string' ? yuepuInstrument : saveData.instrument
+    };
+    saveData = data;
+    lsSet(SAVE_KEY, JSON.stringify(data));
+    lsSet('naigwa-coins', String(data.coins));
+    lsSet('naigwa-best', String(data.best));
+    lsSet('naigwa-bg', data.equippedBg);
+    lsSet('naigwa-bgs', JSON.stringify(data.ownedBgs));
+    lsSet('naigwa-blade', data.equippedBlade);
+    lsSet('naigwa-blades', JSON.stringify(data.ownedBlades));
+    lsSet('naigwa-yuepu-instrument', data.instrument);
+  }
+
+  /* 装备的背景（商店购买，存档见上） */
+  var bgImg = null, equippedBg = saveData.equippedBg, ownedBgs = { 'default': true };
+  saveData.ownedBgs.forEach(function (id) { ownedBgs[id] = true; });
   if (!ownedBgs[equippedBg]) equippedBg = 'default';
 
-  /* 装备的奶刃（商店购买，localStorage 持久化） */
-  var equippedBlade = 'default', ownedBlades = { 'default': true };
-  try {
-    equippedBlade = localStorage.getItem('naigwa-blade') || 'default';
-    JSON.parse(localStorage.getItem('naigwa-blades') || '[]').forEach(function (id) { ownedBlades[id] = true; });
-  } catch (e) { equippedBlade = 'default'; }
+  /* 装备的奶刃（商店购买，存档见上） */
+  var equippedBlade = saveData.equippedBlade, ownedBlades = { 'default': true };
+  saveData.ownedBlades.forEach(function (id) { ownedBlades[id] = true; });
   if (!ownedBlades[equippedBlade]) equippedBlade = 'default';
 
-  /* 乐谱奶刃音色（商店卡片上选择，localStorage 持久化，默认钢琴） */
+  /* 乐谱奶刃音色（商店卡片上选择，存档见上，默认钢琴） */
   var YUEPU_INSTRUMENTS = [
     { id: 'piano', name: '钢琴' },
     { id: 'violin', name: '小提琴' },
@@ -757,13 +840,10 @@
     { id: 'sax', name: '萨克斯' }
   ];
   var yuepuInstrument = 'piano', yuepuTimbreOpen = false;
-  try {
-    var savedInst = localStorage.getItem('naigwa-yuepu-instrument');
-    if (YUEPU_INSTRUMENTS.some(function (i) { return i.id === savedInst; })) yuepuInstrument = savedInst;
-  } catch (e) {}
-  function saveYuepuInstrument() {
-    try { localStorage.setItem('naigwa-yuepu-instrument', yuepuInstrument); } catch (e) {}
+  if (YUEPU_INSTRUMENTS.some(function (i) { return i.id === saveData.instrument; })) {
+    yuepuInstrument = saveData.instrument;
   }
+  function saveYuepuInstrument() { saveAll(); }
   function yuepuInstrumentName(id) {
     var found = YUEPU_INSTRUMENTS.filter(function (i) { return i.id === id; })[0];
     return found ? found.name : '钢琴';
@@ -1114,15 +1194,31 @@
   var mode = 'classic'; // classic 经典（有炸弹）| endless 无限（无炸弹、无生命）
   var paused = false;
   var freezeTimer = 0, powerTimer = 11, speedTimer = 0;
-  /* 冰冻触发后 2.5 秒内减少新水果生成；紫色加速期间只从两侧加速抛、总数至多 45 个，
+  /* 冰冻触发后 2.5 秒内减少新水果生成；紫色加速期间只从两侧加速抛、总数至多 70 个，
      效果结束后 2.5 秒才恢复正常向上抛水果 */
   var freezeSpawnTimer = 0, speedCount = 0, speedRecoverTimer = 0;
   /* 无限模式难度档位：粉蛙切完后升一档，之后每约 30 秒再升一档，上限 5 档 */
   var level = 0, levelClock = 0, pinkResolved = false;
   var MAX_LEVEL = 5;
-  var coins = 0;
-  try { coins = parseInt(localStorage.getItem('naigwa-coins'), 10) || 0; } catch (e) { coins = 0; }
-  function saveCoins() { try { localStorage.setItem('naigwa-coins', String(coins)); } catch (e) {} }
+  /* 2000 分封顶：分数首次达到 2000 时记下当时的出果节奏（diff/难度档位），
+     之后水果出现速度/频率（每波数量、生成间隔）固定在这一水平，不再加快；
+     2000 分之前保持原来的递增节奏。 */
+  var spawnCapDiff = null, spawnCapLevel = null;
+  function effDiff() {
+    var d = Math.min(1, playTime / 75);
+    return spawnCapDiff === null ? d : Math.min(d, spawnCapDiff);
+  }
+  function effLevel() {
+    return spawnCapLevel === null ? level : Math.min(level, spawnCapLevel);
+  }
+  function checkSpawnCap() {
+    if (spawnCapDiff === null && score >= 2000) {
+      spawnCapDiff = Math.min(1, playTime / 75);
+      spawnCapLevel = level;
+    }
+  }
+  var coins = saveData.coins;
+  function saveCoins() { saveAll(); }
   var coinEls = null, coinLabelCache = -1;
   function refreshCoinLabels() {
     if (coins === coinLabelCache) return;
@@ -1155,9 +1251,11 @@
     while (bladeParticles.length) recycleBladeParticle(bladeParticles.pop());
   }
   var score = 0, best = 0, lives = 3, cutCount = 0, maxCombo = 0, pinkBest = 0;
-  /* 最高分持久化：刷新/重开不丢失 */
-  try { best = parseInt(localStorage.getItem('naigwa-best'), 10) || 0; } catch (e) { best = 0; }
-  function saveBest() { try { localStorage.setItem('naigwa-best', String(best)); } catch (e) {} }
+  /* 最高分持久化：刷新/重开/换文件不丢失 */
+  best = saveData.best;
+  function saveBest() { saveAll(); }
+  /* 启动迁移写回：把合并后的存档立刻双写一份，旧数据就此找回并固定下来 */
+  saveAll();
   var lastBestSaveAt = -9;
   var playTime = 0, spawnTimer = 0.6, ambientTimer = 0.3;
   var pinkTimer = 16, pinkActive = null, stunTimer = 0, overTimer = -1;
@@ -1204,6 +1302,7 @@
   function refreshYuepuHud() { refreshPassiveHud('yuepu', 'yuepuHud', 'yuepuCount', 'yuepu', yuepuCount, 150); }
   var livesWrapEl = document.getElementById('lives');
   function updateHUD() {
+    checkSpawnCap();
     /* 分数超过最高分就存下；localStorage 同步写在微信里可能顿一下，
        最多 2 秒写一次，结算/回大厅/切后台时再补存，中途刷新最多丢 2 秒内的新高 */
     if (score > best) {
@@ -1290,12 +1389,12 @@
   }
 
   function spawnWave() {
-    var diff = Math.min(1, playTime / 75);
+    var diff = effDiff();
     var count = 1 + (Math.random() < 0.45 + diff * 0.4 ? 1 : 0)
                   + (Math.random() < diff * 0.55 ? 1 : 0)
                   + (Math.random() < diff * 0.3 ? 1 : 0);
     if (mode === 'endless') {
-      for (var li = 0; li < level; li++) if (Math.random() < 0.55) count++;
+      for (var li = 0; li < effLevel(); li++) if (Math.random() < 0.55) count++;
       count = Math.min(count, 6);
     }
     /* 冰冻触发后 2.5 秒内：每波数量减半（至少 1 个），2.5 秒后恢复 */
@@ -1473,7 +1572,7 @@
   }
 
   /* 无限模式道具：约 8 秒加速。加速期间停止向上抛新的水果，只从两侧加速抛入，
-     加速生成的水果总数至多 45 个；效果结束后 2.5 秒才恢复正常生成。 */
+     加速生成的水果总数至多 70 个；效果结束后 2.5 秒才恢复正常生成。 */
   function speedUp(f, cutAngle) {
     sliceFruit(f, cutAngle);
     speedTimer = 8;
@@ -3081,6 +3180,7 @@
     /* --- 生成 --- */
     if (state === 'playing') {
       playTime += rawDt;
+      checkSpawnCap();
       if (stunTimer > 0) stunTimer -= rawDt;
       if (mode === 'endless' && pinkResolved && level < MAX_LEVEL) {
         levelClock += rawDt;
@@ -3090,9 +3190,9 @@
         spawnTimer -= rawDt;
         if (spawnTimer <= 0) {
           if (mode === 'endless' && speedTimer > 0) {
-            /* 紫色加速：停止向上抛，只从两侧加速抛入，总数至多 45 个 */
-            if (speedCount < 45 && launchSide()) speedCount++;
-            if (speedCount < 45 && Math.random() < 0.35 && launchSide()) speedCount++;
+            /* 紫色加速：停止向上抛，只从两侧加速抛入，总数至多 70 个 */
+            if (speedCount < 70 && launchSide()) speedCount++;
+            if (speedCount < 70 && Math.random() < 0.35 && launchSide()) speedCount++;
             spawnTimer = 0.16;
             if (freezeSpawnTimer > 0) spawnTimer *= 1.7;
           } else if (mode === 'endless' && speedRecoverTimer > 0) {
@@ -3100,9 +3200,9 @@
             spawnTimer = 0.08;
           } else {
             spawnWave();
-            var diff = Math.min(1, playTime / 75);
+            var diff = effDiff();
             spawnTimer = rand(0.95, 1.35) - diff * 0.38;
-            if (mode === 'endless') spawnTimer = Math.max(0.45, spawnTimer - level * 0.09);
+            if (mode === 'endless') spawnTimer = Math.max(0.45, spawnTimer - effLevel() * 0.09);
             /* 冰冻触发后 2.5 秒内生成间隔拉长（数量也在 spawnWave 里减半） */
             if (freezeSpawnTimer > 0) spawnTimer *= 1.7;
           }
@@ -3353,6 +3453,7 @@
     freezeTimer = 0; speedTimer = 0; powerTimer = rand(9, 13);
     freezeSpawnTimer = 0; speedCount = 0; speedRecoverTimer = 0;
     level = 0; levelClock = 0; pinkResolved = false;
+    spawnCapDiff = null; spawnCapLevel = null;
     jiangCount = 0; summon = null; slashes = []; shockwaves = [];
     roseCount = 0; roseChain = null; rosePending = false; roseOrigin = null;
     prismCount = 0; crystal = null;
@@ -3446,12 +3547,7 @@
     { id: 'bg8', price: 50 },
     { id: 'bg9', price: 80 }
   ];
-  function saveBgState() {
-    try {
-      localStorage.setItem('naigwa-bg', equippedBg);
-      localStorage.setItem('naigwa-bgs', JSON.stringify(Object.keys(ownedBgs)));
-    } catch (e) {}
-  }
+  function saveBgState() { saveAll(); }
   function applyBackground() {
     document.body.classList.toggle('hasBg', equippedBg !== 'default');
     if (equippedBg === 'default') {
@@ -3475,12 +3571,7 @@
     { id: 'jiangji', name: '酱味大鸡刃', price: 500 },
     { id: 'prism', name: '棱镜奶刃', price: 450 }
   ];
-  function saveBladeState() {
-    try {
-      localStorage.setItem('naigwa-blade', equippedBlade);
-      localStorage.setItem('naigwa-blades', JSON.stringify(Object.keys(ownedBlades)));
-    } catch (e) {}
-  }
+  function saveBladeState() { saveAll(); }
   function snowflakeSVG(x, y, r, color) {
     var arms = '';
     for (var i = 0; i < 6; i++) {
@@ -3665,8 +3756,8 @@
             return;
           }
           coins -= bl.price;
-          saveCoins();
           ownedBlades[bl.id] = true;
+          saveCoins();
           sndCoin();
         }
         equippedBlade = bl.id;
@@ -3772,8 +3863,8 @@
             return;
           }
           coins -= bg.price;
-          saveCoins();
           ownedBgs[bg.id] = true;
+          saveCoins();
           sndCoin();
         }
         equippedBg = bg.id;
@@ -3826,7 +3917,7 @@
   document.getElementById('resumeBtn').addEventListener('click', function () { setPaused(false); });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
-      saveBest();
+      saveAll();
       if (state === 'playing' && !paused) setPaused(true);
       if (rafRunning) { cancelAnimationFrame(rafId); rafRunning = false; }
     } else if (!rafRunning) {
@@ -3839,9 +3930,10 @@
     }
   });
   window.addEventListener('pagehide', function () {
-    saveBest();
+    saveAll();
     if (rafRunning) { cancelAnimationFrame(rafId); rafRunning = false; }
   });
+  window.addEventListener('beforeunload', function () { saveAll(); });
 
   var soundBtn = document.getElementById('soundBtn');
   soundBtn.addEventListener('click', function () {
@@ -3869,6 +3961,12 @@
     get freezeSpawnTimer() { return freezeSpawnTimer; },
     get speedCount() { return speedCount; },
     get speedRecoverTimer() { return speedRecoverTimer; },
+    get best() { return best; },
+    get spawnCapped() { return spawnCapDiff !== null; },
+    get spawnCapDiff() { return spawnCapDiff; },
+    get spawnCapLevel() { return spawnCapLevel; },
+    get effDiff() { return effDiff(); },
+    get effLevel() { return effLevel(); },
     get equippedBg() { return equippedBg; },
     get ownedBgCount() { return Object.keys(ownedBgs).length; },
     get equippedBlade() { return equippedBlade; },
